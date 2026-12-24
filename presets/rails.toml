@@ -1,0 +1,45 @@
+# How schemagap works with Ruby on Rails 7.1 and later. The format is described in src/project/preset.rs.
+name = "Rails"
+
+# Rails notes only the version of a migration. The file name completes it.
+migration_files = "{app}/db/migrate"
+
+[detect]
+file = "config/application.rb"
+contains = "Rails::Application"
+
+[[tool]]
+file = "{app}/Gemfile"
+setup = "{cd}bundle install --quiet"
+
+[commands]
+migrate = '{cd}bundle exec rails runner "{files}/schemagap_migrate.rb"'
+
+[[test]]
+file = "{app}/spec/rails_helper.rb"
+command = "{cd}bundle exec rspec"
+
+[[test]]
+file = "."
+command = "{cd}bundle exec rails test"
+
+[env]
+DATABASE_URL = "{url}"
+RAILS_ENV = "test"
+RACK_ENV = "test"
+DISABLE_SPRING = "1"
+
+[files]
+# `rails db:migrate` would also rewrite db/schema.rb, and schemagap must not change your files.
+"schemagap_migrate.rb" = '''
+tasks = ActiveRecord::Tasks::DatabaseTasks
+pool = ActiveRecord::Base.connection_pool
+new = pool.with_connection { |c| !c.data_source_exists?(ActiveRecord::Base.schema_migrations_table_name) }
+if new
+  # Like `rails db:prepare`: a new database starts from the schema file, because very old migrations often no longer run.
+  config = ActiveRecord::Base.connection_db_config
+  file = tasks.schema_dump_path(config)
+  tasks.load_schema(config) if file && File.exist?(file)
+end
+tasks.migrate
+'''

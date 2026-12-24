@@ -1,0 +1,120 @@
+# How schemagap works with Django. The format is described in src/project/preset.rs.
+name = "Django"
+
+[detect]
+file = "manage.py"
+contains = "DJANGO_SETTINGS_MODULE"
+
+# The first tool whose file exists provides {python}.
+[[tool]]
+file = "uv.lock"
+python = "uv run python"
+setup = "uv sync"
+
+[[tool]]
+file = "poetry.lock"
+python = "poetry run python"
+setup = "poetry install"
+
+[[tool]]
+file = ".venv/Scripts/python.exe"
+python = '"{root}/.venv/Scripts/python.exe"'
+
+[[tool]]
+file = ".venv/bin/python"
+python = '"{root}/.venv/bin/python"'
+
+[[tool]]
+file = "requirements-dev.txt"
+python = "python"
+setup = "python -m venv .venv && {venv_python} -m pip install -q -r requirements.txt -r requirements-dev.txt"
+
+[[tool]]
+file = "requirements.txt"
+python = "python"
+setup = "python -m venv .venv && {venv_python} -m pip install -q -r requirements.txt"
+
+[[tool]]
+file = "."
+python = "python"
+
+# The settings module that the project uses for its tests, or else always.
+[[find.settings]]
+file = "pytest.ini"
+pattern = '''DJANGO_SETTINGS_MODULE\s*=\s*([\w.]+)'''
+
+[[find.settings]]
+file = "pyproject.toml"
+pattern = '''DJANGO_SETTINGS_MODULE\s*=\s*["']([\w.]+)'''
+
+[[find.settings]]
+file = "setup.cfg"
+pattern = '''DJANGO_SETTINGS_MODULE\s*=\s*([\w.]+)'''
+
+[[find.settings]]
+file = "tox.ini"
+pattern = '''DJANGO_SETTINGS_MODULE\s*=\s*([\w.]+)'''
+
+[[find.settings]]
+file = "{app}/manage.py"
+pattern = '''DJANGO_SETTINGS_MODULE["']\s*(?:,|\]\s*=)\s*["']([\w.]+)'''
+
+[commands]
+migrate = "{cd}{python} manage.py migrate --noinput"
+
+[[test]]
+file = "pytest.ini"
+command = "{python} -m pytest"
+
+[[test]]
+file = "pyproject.toml"
+contains = "[tool.pytest"
+command = "{python} -m pytest"
+
+[[test]]
+file = "setup.cfg"
+contains = "[tool:pytest]"
+command = "{python} -m pytest"
+
+[[test]]
+file = "."
+command = "{cd}{python} manage.py test --noinput"
+
+[env]
+DATABASE_URL = "{url}"
+DJANGO_SETTINGS_MODULE = "schemagap_settings"
+SCHEMAGAP_DJANGO_SETTINGS = "{settings}"
+SCHEMAGAP_DB = "{host}|{port}|{user}|{password}|{database}"
+
+# Put in front of what the variable already contains.
+[paths]
+PYTHONPATH = "{files}"
+
+[files]
+"schemagap_settings.py" = '''
+# Made by schemagap: the project's own settings, with another database address.
+import importlib
+import os
+
+_real = importlib.import_module(os.environ["SCHEMAGAP_DJANGO_SETTINGS"])
+globals().update({k: getattr(_real, k) for k in dir(_real) if k.isupper()})
+_default = _real.DATABASES["default"]
+if any(name in _default.get("ENGINE", "") for name in ("sqlite", "mysql", "oracle", "mssql")):
+    raise SystemExit(
+        "schemagap: %s uses %s, not Postgres. If other settings use Postgres, name them in schemagap.toml:\n"
+        "[env]\nSCHEMAGAP_DJANGO_SETTINGS = \"your.settings\"" % (_real.__name__, _default["ENGINE"])
+    )
+
+
+def _move(db):
+    host, port, user, password, name = os.environ["SCHEMAGAP_DB"].split("|")
+    options = {k: v for k, v in db.get("OPTIONS", {}).items() if not k.startswith("ssl") and k != "service"}
+    return {**db, "HOST": host, "PORT": port, "USER": user, "PASSWORD": password, "NAME": name, "OPTIONS": options}
+
+
+def _same(db):
+    return all(db.get(k) == _default.get(k) for k in ("ENGINE", "HOST", "PORT", "NAME"))
+
+
+DATABASES = {alias: _move(db) if _same(db) else db for alias, db in _real.DATABASES.items()}
+'''
