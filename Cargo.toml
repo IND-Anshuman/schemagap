@@ -1,0 +1,30 @@
+[package]
+name = "schemagap"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Will the last release still work after the new migrations run?"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+flate2 = "1"
+getrandom = "0.3"
+postgres = "0.19"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = "0.4"
+tempfile = "3"
+toml = "1"
+
+# A small program that the tests use as "the project".
+[[example]]
+name = "tiny_app"
+path = "tests/support/tiny_app.rs"
+
+[profile.dev]
+debug = "line-tables-only" # much smaller build folder

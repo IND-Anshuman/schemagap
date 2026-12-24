@@ -1,0 +1,5 @@
+/target/
+*.schemagap
+
+# Research and plans, kept on this computer only
+/docs/
