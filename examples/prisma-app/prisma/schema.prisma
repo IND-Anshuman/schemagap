@@ -1,0 +1,23 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated"
+}
+datasource db {
+  provider = "postgresql"
+}
+model User {
+  id     Int     @id @default(autoincrement())
+  name   String
+  nick   String?
+  email  String  @unique
+  tags   String[]
+  avatar Bytes?
+  orders Order[]
+}
+model Order {
+  id     Int     @id @default(autoincrement())
+  userId Int
+  user   User    @relation(fields: [userId], references: [id])
+  total  Decimal
+  meta   Json?
+}

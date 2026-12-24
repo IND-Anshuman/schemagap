@@ -1,0 +1,5 @@
+# Prisma has no preset yet, so the commands are here.
+[commands]
+setup = "npm ci --no-audit --no-fund --prefer-offline && npx prisma generate"
+migrate = "npx prisma migrate deploy"
+test = "npx vitest run"

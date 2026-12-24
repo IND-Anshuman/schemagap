@@ -1,0 +1,4 @@
+test:
+  adapter: postgresql
+  host: db.example.invalid
+  database: shop_test

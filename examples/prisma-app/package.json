@@ -1,0 +1,14 @@
+{
+  "name": "prisma-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "prisma": "^7.10.1",
+    "vitest": "^5.1.2"
+  }
+}
