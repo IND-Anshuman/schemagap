@@ -1,0 +1,56 @@
+name: schemagap
+description: Will the last release still work after the new Postgres migrations run?
+branding: { icon: database, color: orange }
+inputs:
+  old:
+    description: "The old release, as a tag or commit. Default: the newest version tag before this commit. Needs `fetch-depth: 0` for actions/checkout"
+    default: ""
+  baseline:
+    description: "A baseline made by `schemagap record`, relative to working-directory. If the file exists, it is used instead of running the old tests"
+    default: ""
+  strict:
+    description: "`true` fails the job for LIKELY and WARNING too"
+    default: "false"
+  working-directory:
+    description: The folder of the project
+    default: "."
+  version:
+    description: "Version of schemagap, such as 0.1.0. Default: the version of this action"
+    default: ""
+outputs:
+  exit-code:
+    description: 0 no captured statement newly failed, 1 the old release would fail, 2 not enough evidence, 3 setup problem
+    value: ${{ steps.check.outputs.exit-code }}
+runs:
+  using: composite
+  steps:
+    - name: Install schemagap
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }} # only to download. The next step, which runs the project's code, does not get it
+        ACTION: ${{ github.action_path }}
+        FROM: ${{ github.action_repository }}
+        VERSION: ${{ inputs.version }}
+      run: bash "$ACTION/scripts/action-install.sh"
+    - name: Check the old release against the new schema
+      id: check
+      shell: bash
+      env:
+        OLD: ${{ inputs.old }}
+        BASELINE: ${{ inputs.baseline }}
+        STRICT: ${{ inputs.strict }}
+        FOLDER: ${{ inputs.working-directory }}
+      run: |
+        cd "$FOLDER"
+        args=(check --github)
+        if [ -n "$BASELINE" ] && [ -f "$BASELINE" ]; then args+=(--baseline "$BASELINE")
+        elif [ -n "$OLD" ]; then args+=(--old "$OLD")
+        else args+=(--old); fi
+        if [ "$STRICT" = true ]; then args+=(--strict); fi
+        code=0; "$RUNNER_TEMP/schemagap/schemagap" "${args[@]}" || code=$?
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        case $code in
+          2) echo "::error title=schemagap::Not enough evidence. The log of this step says why." ;;
+          3) echo "::error title=schemagap::Setup problem. The log of this step says what to do."; echo "**schemagap: setup problem.** The log of this step says what to do." >> "$GITHUB_STEP_SUMMARY" ;;
+        esac
+        exit $code

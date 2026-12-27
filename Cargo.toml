@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 description = "Will the last release still work after the new migrations run?"
+repository = "https://github.com/IND-Anshuman/schemagap"
 publish = false
 
 [dependencies]
@@ -28,3 +29,7 @@ path = "tests/support/tiny_app.rs"
 
 [profile.dev]
 debug = "line-tables-only" # much smaller build folder
+
+[profile.release]
+lto = true # smaller and faster programs, slower build
+strip = true

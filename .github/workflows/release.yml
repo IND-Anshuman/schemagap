@@ -1,0 +1,84 @@
+# Builds everything for a release from a tag such as v0.2.0, tries it, and prepares a DRAFT release.
+# Nothing is public until a person publishes the draft and the packages: see guide/releasing.md
+name: release
+on: { push: { tags: ["v*"] } }
+permissions: { contents: read }
+defaults: { run: { shell: "bash -euo pipefail {0}" } }
+jobs:
+  programs:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl }
+          - { runner: macos-latest, targets: x86_64-apple-darwin aarch64-apple-darwin }
+          - { runner: windows-latest, targets: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      # There is no C code, so Rust's own linker is enough for the other processor.
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - name: The tag must fit the version in Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Build
+        run: |
+          for t in ${{ matrix.targets }}; do
+            rustup target add "$t"; cargo build --release --locked --target "$t"
+            p=schemagap; if [ -f "target/$t/release/schemagap.exe" ]; then p=schemagap.exe; fi
+            mkdir -p "programs/$t"; cp "target/$t/release/$p" "programs/$t/"; ls -l "programs/$t"
+          done
+      - if: runner.os == 'macOS'
+        run: cargo test --locked && programs/aarch64-apple-darwin/schemagap --version
+      - uses: actions/upload-artifact@v7
+        with: { name: "programs-${{ matrix.runner }}", path: programs, retention-days: 3 }
+  package:
+    needs: programs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v8
+        with: { pattern: programs-*, path: programs, merge-multiple: true }
+      - run: python3 scripts/package.py programs dist
+      - uses: actions/upload-artifact@v7
+        with: { name: dist, path: dist, retention-days: 7 }
+  try:
+    needs: package
+    strategy: { fail-fast: false, matrix: { runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, windows-latest] } }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.13" }
+      - uses: actions/setup-node@v7
+        with: { node-version: "24" }
+      - uses: actions/download-artifact@v8
+        with: { name: dist, path: dist }
+      - name: Install from the Python wheel
+        run: |
+          pip install --no-index --find-links dist schemagap
+          [ "$(schemagap --version)" = "schemagap ${GITHUB_REF_NAME#v}" ]
+      - name: Install from the npm packages
+        run: |
+          part=$(node -p '`schemagap-${process.platform}-${process.arch}`'); v=${GITHUB_REF_NAME#v}; mkdir app; cd app; npm init -y > /dev/null
+          npm install --no-audit --no-fund "../dist/npm-$part-$v.tgz" "../dist/npm-schemagap-$v.tgz"
+          [ "$(npx schemagap --version)" = "schemagap $v" ]
+          code=0; npx schemagap check --no-such-option 2> /dev/null || code=$?; [ $code = 3 ]
+      - name: Check the sample app
+        if: runner.os == 'Linux'
+        run: bash scripts/try-example.sh "$(command -v schemagap)" examples/django-app shop/migrations 0002_drop_nick:1:3 0002_add_note:0:0
+  draft:
+    needs: try
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: dist, path: dist }
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }
