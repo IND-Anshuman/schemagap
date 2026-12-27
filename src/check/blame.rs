@@ -3,7 +3,7 @@
 //! The Postgres log contains every statement the new migrations sent. Migration tools also note each finished
 //! migration in a table, which shows where one ends. So the migrations can be repeated one at a time on another
 //! copy of the old schema, without starting the framework again.
-use crate::check::{Probe, Side};
+use crate::check::{Failure, Probe, Side};
 use crate::capture::log::Entry;
 use crate::capture::{shapes, sql};
 use anyhow::Result;
@@ -51,38 +51,71 @@ fn name(insert: &Entry) -> String {
     }
 }
 
-/// For each probe, the migration after which it stopped working. `None` if that cannot be said.
-/// `replay` and `look` are connections to one more copy of the old schema.
-pub fn blame(steps: &[Step], probes: &[Probe], replay: &mut Client, look: &mut Client) -> Result<Vec<Option<String>>> {
-    let mut cause: Vec<Option<String>> = vec![None; probes.len()];
+#[derive(Debug, Default)]
+pub struct Blame {
+    /// For each probe, the migration that made it fail the way it fails now. `None` if that cannot be said.
+    pub causes: Vec<Option<String>>,
+    /// Why nothing can be said, if so.
+    pub problem: Option<String>,
+}
+
+/// Repeats the migrations one at a time, and tries the probes after each.
+/// `replay` and `look` are connections to one more copy of the old schema. `new_schema` is how it should end.
+pub fn blame(steps: &[Step], probes: &[Probe], new_schema: &str, replay: &mut Client, look: &mut Client) -> Result<Blame> {
+    let mut causes: Vec<Option<String>> = vec![None; probes.len()];
+    let mut failures: Vec<Option<String>> = vec![None; probes.len()];
+    let mut first_error = None;
     for step in steps {
+        let mut open = false;
         for s in &step.statements {
             // The rows of a COPY are not in the log. Later migrations rarely depend on them.
-            if sql::first_word(&s.sql) != "copy" && repeat(replay, s).is_err() {
-                // From here on this copy differs from the real one, so say nothing rather than something wrong.
-                return Ok(cause);
+            if sql::first_word(&s.sql) != "copy"
+                && let Err(e) = repeat(replay, s, open)
+                && first_error.is_none()
+            {
+                first_error = Some(format!("{} could not be repeated ({})", step.name, Failure::from(&e)?.message));
             }
+            open = sql::in_transaction(&s.sql, open);
         }
         let mut side = Side::new(look)?;
-        for (probe, cause) in probes.iter().zip(&mut cause) {
-            if side.passes(probe)? {
-                *cause = None;
-            } else if cause.is_none() {
-                *cause = Some(step.name.clone());
+        for ((probe, cause), failure) in probes.iter().zip(&mut causes).zip(&mut failures) {
+            let now = side.failure(probe)?;
+            // A later migration may break the statement in another way. The report shows the last message.
+            if now != *failure {
+                *cause = now.as_ref().map(|_| step.name.clone());
+                *failure = now;
             }
         }
     }
-    Ok(cause)
+    // Some migrations try things that fail, and some data cannot be repeated. That is fine if the schema is right.
+    if Side::new(look)?.fingerprint()? != new_schema {
+        let problem = first_error.unwrap_or_else(|| "repeating the migrations one by one gave another schema".into());
+        return Ok(Blame { causes: vec![None; probes.len()], problem: Some(problem) });
+    }
+    Ok(Blame { causes, problem: None })
 }
 
-fn repeat(c: &mut Client, s: &Entry) -> Result<(), postgres::Error> {
+/// Inside a transaction, a statement that fails must not take the others with it.
+fn repeat(c: &mut Client, s: &Entry, open: bool) -> Result<(), postgres::Error> {
+    if !open || !sql::in_transaction(&s.sql, open) || ["savepoint", "release", "rollback"].contains(&sql::first_word(&s.sql).as_str()) {
+        return send(c, s);
+    }
+    c.batch_execute("savepoint schemagap_step")?;
+    let result = send(c, s);
+    c.batch_execute(if result.is_ok() { "release schemagap_step" } else { "rollback to savepoint schemagap_step; release schemagap_step" })?;
+    result
+}
+
+fn send(c: &mut Client, s: &Entry) -> Result<(), postgres::Error> {
     if s.params.is_empty() {
         return c.batch_execute(&s.sql);
     }
     let values: Vec<String> = s.params.iter().map(|p| p.as_deref().map_or("NULL".into(), sql::literal)).collect();
     c.batch_execute(&format!("prepare schemagap_step as {}", s.sql))?;
-    c.batch_execute(&format!("execute schemagap_step({})", values.join(", ")))?;
-    c.batch_execute("deallocate schemagap_step")
+    let result = c.batch_execute(&format!("execute schemagap_step({})", values.join(", ")));
+    // A rollback does not remove prepared statements. In a failed transaction this fails too, and `repeat` cleans up.
+    let cleaned = c.batch_execute("deallocate schemagap_step");
+    result.and(cleaned)
 }
 
 /// Rails notes only a version, such as `20260201000000`. The file name says more: `20260201000000_drop_nick`.

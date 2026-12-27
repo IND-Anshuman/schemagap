@@ -112,6 +112,30 @@ fn finds_a_dropped_column_against_the_previous_release() {
 
 #[test]
 #[ignore = "needs Docker"]
+fn github_gets_a_summary_and_an_annotation() {
+    let p = Project::new(QUERIES, "alter table users drop nick");
+    let place = tempfile::tempdir().unwrap();
+    let summary = place.path().join("summary.md");
+    std::fs::write(&summary, "from an earlier command\n").unwrap();
+    let out = p.command(&["check", "--old", "--github"]).env("GITHUB_STEP_SUMMARY", &summary).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(text.contains("\n::error file=migrations/2.sql,line=1,"), "{text}");
+    let written = std::fs::read_to_string(&summary).unwrap();
+    assert!(written.starts_with("from an earlier command\n") && written.contains("column \"nick\"") && written.contains("2.sql"), "{written}");
+    assert!(!written.contains("secret-name") && !text.contains("secret-name"));
+}
+
+#[test]
+fn github_output_needs_github() {
+    let p = Project::new(QUERIES, "");
+    let out = p.command(&["check", "--old", "--github"]).env_remove("GITHUB_STEP_SUMMARY").output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(3) && err.contains("GITHUB_STEP_SUMMARY") && !err.contains("Old release"), "{err}");
+}
+
+#[test]
+#[ignore = "needs Docker"]
 fn records_once_and_checks_later() {
     let p = Project::new(QUERIES, "");
     let test = app("test");

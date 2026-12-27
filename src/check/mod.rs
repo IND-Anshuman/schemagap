@@ -3,7 +3,7 @@ pub mod blame;
 
 use crate::capture::shapes::{Sample, Shape};
 use crate::capture::sql;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use postgres::{Client, SimpleQueryMessage};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -58,6 +58,9 @@ pub struct Report {
     pub failed_on_old: BTreeMap<String, usize>,
     pub updates_without_rows: usize,
     pub not_checked: Vec<String>,
+    /// Fingerprint of the new schema.
+    #[serde(skip)]
+    pub new_schema: String,
 }
 
 const USER_SCHEMAS: &str = "nspname !~ '^pg_' and nspname <> 'information_schema'";
@@ -65,7 +68,8 @@ const USER_SCHEMAS: &str = "nspname !~ '^pg_' and nspname <> 'information_schema
 /// Prepares both databases, then tries every statement on both. Both must be throwaway copies.
 pub fn check(shapes: &[Shape], a: &mut Client, b: &mut Client) -> Result<Report> {
     let (mut a, mut b) = (Side::new(a)?, Side::new(b)?);
-    let mut report = Report { schema_changed: a.fingerprint()? != b.fingerprint()?, shapes: shapes.len(), not_checked: new_rules(&mut a, &mut b)?, ..Report::default() };
+    let new_schema = b.fingerprint()?;
+    let mut report = Report { schema_changed: a.fingerprint()? != new_schema, new_schema, shapes: shapes.len(), not_checked: new_rules(&mut a, &mut b)?, ..Report::default() };
     let mut rows: HashMap<String, Vec<&Sample>> = HashMap::new(); // table -> inserts that work on both sides
     let mut updates = vec![];
 
@@ -159,6 +163,14 @@ struct Failure {
     message: String,
 }
 
+impl Failure {
+    /// The answer from Postgres. Fails if the error is not one, such as a lost connection.
+    fn from(e: &postgres::Error) -> Result<Self> {
+        let d = e.as_db_error().with_context(|| format!("Postgres did not answer: {e}"))?;
+        Ok(Failure { code: d.code().code().to_string(), message: hide_value(d.code().code(), d.message()) })
+    }
+}
+
 struct Ran {
     types: Vec<String>,
     columns: Vec<(String, String)>,
@@ -196,18 +208,16 @@ impl<'a> Side<'a> {
         self.c.batch_execute("rollback; deallocate all")?;
         match result {
             Ok(ran) => Ok(Ok(ran)),
-            Err(e) => match e.as_db_error() {
-                Some(d) => Ok(Err(Failure { code: d.code().code().to_string(), message: hide_value(d.code().code(), d.message()) })),
-                None => Err(e.into()),
-            },
+            Err(e) => Ok(Err(Failure::from(&e)?)),
         }
     }
 
-    pub fn passes(&mut self, p: &Probe) -> Result<bool> {
+    /// How this statement fails now, or how its result differs. `None` if all is well.
+    fn failure(&mut self, p: &Probe) -> Result<Option<String>> {
         let seeds: Vec<&Sample> = p.seed.iter().collect();
         Ok(match self.run(&p.sample, p.types.as_deref(), &seeds)? {
-            Ok(ran) => p.columns.as_ref().is_none_or(|old| compare_columns(old, &ran.columns).is_none()),
-            Err(_) => false,
+            Ok(ran) => p.columns.as_ref().and_then(|old| compare_columns(old, &ran.columns)),
+            Err(e) => Some(e.message),
         })
     }
 

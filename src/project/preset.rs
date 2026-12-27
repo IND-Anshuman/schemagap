@@ -63,6 +63,8 @@ struct Commands {
 #[serde(deny_unknown_fields)]
 struct Test {
     file: String,
+    /// Another file that must exist too.
+    also: Option<String>,
     contains: Option<String>,
     command: String,
 }
@@ -141,7 +143,7 @@ impl Preset {
             values.push((name.clone(), found.with_context(|| format!("this is a {} project, but its {name} were not found in {}", self.name, places.join(", ")))?));
         }
         let fill_all = |map: BTreeMap<String, String>| map.into_iter().map(|(k, v)| (k, fill(&v, &values))).collect();
-        let test = self.test.iter().find(|t| fits(folder, &fill(&t.file, &values), t.contains.as_deref())).context("the preset has no test command for this project")?;
+        let test = self.test.iter().find(|t| fits(folder, &fill(&t.file, &values), t.contains.as_deref()) && t.also.as_ref().is_none_or(|f| fits(folder, &fill(f, &values), None))).context("the preset has no test command for this project")?;
         Ok(Plan {
             setup: tool.and_then(|t| t.setup.as_ref()).map(|s| fill(s, &values)),
             migrate: fill(&self.commands.migrate, &values),
@@ -216,6 +218,26 @@ mod tests {
         assert_eq!((p.migrate.as_str(), p.env["RAILS_ENV"].as_str()), ("bundle exec rails runner \"{files}/schemagap_migrate.rb\"", "test"));
         let d = project(&[("backend/config/application.rb", APP), ("backend/spec/rails_helper.rb", "")]);
         assert_eq!(plan(d.path(), None).unwrap().unwrap().test, "cd \"backend\" && bundle exec rspec");
+    }
+
+    /// Found with Sure, which has RSpec only for its API documents, and Open Food Network, which has no rails_helper.rb.
+    #[test]
+    fn rails_tests_of_both_kinds_are_run() {
+        const APP: (&str, &str) = ("config/application.rb", "class Application < Rails::Application");
+        let test = |files: &[(&str, &str)]| plan(project(files).path(), None).unwrap().unwrap().test;
+        assert_eq!(test(&[APP, ("spec/spec_helper.rb", ""), ("test/test_helper.rb", "")]), "bundle exec rails test && bundle exec rspec");
+        assert_eq!(test(&[APP, ("spec/spec_helper.rb", "")]), "bundle exec rspec");
+        assert_eq!(test(&[APP, ("test/test_helper.rb", "")]), "bundle exec rails test");
+    }
+
+    /// Found with Saleor. `--ds` in the pytest options beats the DJANGO_SETTINGS_MODULE that the preset sets.
+    #[test]
+    fn django_settings_named_in_pytest_options() {
+        for file in ["pytest.ini", "setup.cfg", "pyproject.toml", "tox.ini"] {
+            let d = project(&[("manage.py", MANAGE), (file, "[tool:pytest]\naddopts = -n auto --ds=shop.tests.settings --reuse-db")]);
+            let p = plan(d.path(), None).unwrap().unwrap();
+            assert_eq!((p.env["SCHEMAGAP_DJANGO_SETTINGS"].as_str(), p.test.as_str()), ("shop.tests.settings", "python -m pytest --ds=schemagap_settings"), "{file}");
+        }
     }
 
     #[test]

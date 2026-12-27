@@ -39,6 +39,11 @@ pub fn folder_in_repository(dir: &Path) -> Result<String> {
     git(dir, &["rev-parse", "--show-prefix"])
 }
 
+/// Paths of all files in the repository, from its top folder.
+pub fn files(dir: &Path) -> Result<Vec<String>> {
+    Ok(git(dir, &["-c", "core.quotepath=off", "ls-files", "--full-name", ":/"])?.lines().map(String::from).collect())
+}
+
 /// Newest version tag before the current commit, for example `v1.4.0` or `1.4.0`.
 pub fn previous_release(dir: &Path) -> Result<String> {
     if is_shallow(dir) {

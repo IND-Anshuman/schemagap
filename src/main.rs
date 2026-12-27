@@ -1,8 +1,10 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use std::io::Write;
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use schemagap::capture::baseline::Baseline;
 use schemagap::project::config::Settings;
+use schemagap::report::github;
 use schemagap::run::{self, Line};
 use schemagap::project::git;
 use schemagap::{cleanup, container, report};
@@ -43,6 +45,9 @@ enum Commands {
         /// Also write the report as JSON
         #[arg(long, value_name = "FILE")]
         json: Option<PathBuf>,
+        /// In GitHub Actions: write the job summary, and mark the migration files in the pull request
+        #[arg(long)]
+        github: bool,
         /// Exit with 1 for LIKELY and WARNING too
         #[arg(long)]
         strict: bool,
@@ -96,10 +101,15 @@ fn start(command: Commands) -> Result<i32> {
             }
             Ok(recorded.tests)
         }
-        Commands::Check { baseline, old, json, strict, keep } => {
+        Commands::Check { baseline, old, json, github, strict, keep } => {
             if keep {
                 cleanup::keep_everything();
             }
+            let summary = match std::env::var_os("GITHUB_STEP_SUMMARY") {
+                _ if !github => None,
+                Some(path) => Some(PathBuf::from(path)),
+                None => bail!("--github works only in GitHub Actions, which sets GITHUB_STEP_SUMMARY"),
+            };
             // Read the file first: its error is the more helpful one for a new user.
             let saved = if old.is_none() { Some(Baseline::load(&baseline)?) } else { None };
             let settings = Settings::load(here)?;
@@ -113,6 +123,12 @@ fn start(command: Commands) -> Result<i32> {
                 std::fs::write(&path, report::json(&base.manifest, &done.report, done.code, &done.verdict)?)?;
             }
             println!("\n{}", report::text(&base.manifest, &done.report, &done.verdict));
+            if let Some(path) = summary {
+                // Other steps and commands write to the same file.
+                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).with_context(|| format!("cannot write {}", path.display()))?;
+                writeln!(file, "{}", github::summary(&base.manifest, &done.report, &done.verdict))?;
+                print!("{}", github::annotations(&done.report, &git::files(here)?));
+            }
             Ok(done.code)
         }
         Commands::Doctor => Ok(if schemagap::doctor::run(here)? { 0 } else { report::SETUP_PROBLEM }),

@@ -1,6 +1,7 @@
 //! Decides the exit code and writes the report.
 pub mod accept;
 pub mod fixes;
+pub mod github;
 
 use crate::capture::baseline::Manifest;
 use crate::check::{Finding, Level, Report};
@@ -74,22 +75,8 @@ pub fn text(m: &Manifest, r: &Report, verdict: &str) -> String {
     let _ = writeln!(out, "Old release: {} ({})", m.release, m.commit.get(..10).unwrap_or(&m.commit));
     let _ = writeln!(out, "Checked {} of {} captured from its tests.", r.checked, many(r.shapes, "different statement"));
 
-    let mut groups: Vec<(&Finding, Vec<&Finding>)> = vec![];
-    for f in &r.findings {
-        match groups.iter_mut().find(|(g, _)| (g.level, &g.code, &g.message, &g.note, &g.migration, &g.accepted) == (f.level, &f.code, &f.message, &f.note, &f.migration, &f.accepted)) {
-            Some((_, list)) => list.push(f),
-            None => groups.push((f, vec![f])),
-        }
-    }
-    for (f, list) in &groups {
-        let level = match f.level {
-            Level::Breaks => "BREAKS",
-            Level::Likely => "LIKELY",
-            Level::Warning => "WARNING",
-        };
-        let code = if f.code.is_empty() { String::new() } else { format!(" ({})", f.code) };
-        let level = if f.accepted.is_some() { "ACCEPTED" } else { level };
-        let _ = writeln!(out, "\n{level}  {}: {}{code}", many(list.len(), "statement"), f.message);
+    for (f, list) in groups(r) {
+        let _ = writeln!(out, "\n{}  {}: {}", label(f), many(list.len(), "statement"), message(f));
         let _ = writeln!(out, "    migration: {}", f.migration.as_deref().unwrap_or("unknown"));
         if let Some(reason) = &f.accepted {
             let _ = writeln!(out, "    accepted: {reason}");
@@ -105,11 +92,7 @@ pub fn text(m: &Manifest, r: &Report, verdict: &str) -> String {
         }
     }
 
-    // Once per kind of problem, not once per statement.
-    let mut codes: Vec<&str> = r.findings.iter().filter(|f| f.accepted.is_none()).map(|f| f.code.as_str()).collect();
-    codes.sort_unstable();
-    codes.dedup();
-    let fixes: Vec<_> = codes.iter().filter_map(|c| Some((c, fixes::advice(c)?))).collect();
+    let fixes = fixes_for(r);
     if !fixes.is_empty() {
         out.push('\n');
     }
@@ -117,6 +100,52 @@ pub fn text(m: &Manifest, r: &Report, verdict: &str) -> String {
         let _ = writeln!(out, "fix ({}): {advice}", if code.is_empty() { "WARNING" } else { code });
     }
 
+    let gaps = gaps(m, r);
+    if !gaps.is_empty() {
+        let _ = writeln!(out, "\nNot checked:");
+        for g in gaps {
+            let _ = writeln!(out, "  - {g}");
+        }
+    }
+    let _ = writeln!(out, "\n{verdict}");
+    out
+}
+
+/// Findings that differ only in the statement, together.
+fn groups(r: &Report) -> Vec<(&Finding, Vec<&Finding>)> {
+    let mut groups: Vec<(&Finding, Vec<&Finding>)> = vec![];
+    for f in &r.findings {
+        match groups.iter_mut().find(|(g, _)| (g.level, &g.code, &g.message, &g.note, &g.migration, &g.accepted) == (f.level, &f.code, &f.message, &f.note, &f.migration, &f.accepted)) {
+            Some((_, list)) => list.push(f),
+            None => groups.push((f, vec![f])),
+        }
+    }
+    groups
+}
+
+fn label(f: &Finding) -> &'static str {
+    match f.level {
+        _ if f.accepted.is_some() => "ACCEPTED",
+        Level::Breaks => "BREAKS",
+        Level::Likely => "LIKELY",
+        Level::Warning => "WARNING",
+    }
+}
+
+fn message(f: &Finding) -> String {
+    if f.code.is_empty() { f.message.clone() } else { format!("{} ({})", f.message, f.code) }
+}
+
+/// Advice once per kind of problem, not once per statement.
+fn fixes_for(r: &Report) -> Vec<(&str, &'static str)> {
+    let mut codes: Vec<&str> = r.findings.iter().filter(|f| f.accepted.is_none()).map(|f| f.code.as_str()).collect();
+    codes.sort_unstable();
+    codes.dedup();
+    codes.into_iter().filter_map(|c| Some((c, fixes::advice(c)?))).collect()
+}
+
+/// What this check could not judge.
+fn gaps(m: &Manifest, r: &Report) -> Vec<String> {
     let mut gaps: Vec<String> = r.not_checked.iter().map(|x| format!("new rule on {x}")).collect();
     if r.updates_without_rows > 0 {
         gaps.push(format!("{} that reached no row, so new rules were not tried on them", many(r.updates_without_rows, "UPDATE")));
@@ -132,14 +161,7 @@ pub fn text(m: &Manifest, r: &Report, verdict: &str) -> String {
     if !m.has_values {
         gaps.push("values: this baseline was recorded with --no-values, so broken rules cannot be seen".into());
     }
-    if !gaps.is_empty() {
-        let _ = writeln!(out, "\nNot checked:");
-        for g in gaps {
-            let _ = writeln!(out, "  - {g}");
-        }
-    }
-    let _ = writeln!(out, "\n{verdict}");
-    out
+    gaps
 }
 
 fn many(n: usize, thing: &str) -> String {
@@ -154,22 +176,22 @@ fn shorten(sql: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::check::{Finding, Level};
     use std::collections::BTreeMap;
 
     const NEW: Applied = Applied { before: Some(3), after: Some(5) };
 
-    fn finding(level: Level, message: &str, sql: &str) -> Finding {
+    pub fn finding(level: Level, message: &str, sql: &str) -> Finding {
         Finding { level, code: if level == Level::Warning { "" } else { "42703" }.into(), message: message.into(), note: None, sql: sql.into(), count: 1, migration: None, accepted: None, probe: Default::default() }
     }
 
-    fn report(findings: Vec<Finding>) -> Report {
+    pub fn report(findings: Vec<Finding>) -> Report {
         Report { schema_changed: true, shapes: 10, checked: 9, findings, ..Report::default() }
     }
 
-    fn manifest() -> Manifest {
+    pub fn manifest() -> Manifest {
         Manifest { format: 1, release: "v2.3.0".into(), commit: "abc".into(), postgres_image: "p".into(), postgres_version: 17, roles: vec![], tests_failed: false, usable_statements: 99, skipped: BTreeMap::from([("COPY".into(), 6), ("session control".into(), 50), ("schema change".into(), 5000)]), has_values: true }
     }
 

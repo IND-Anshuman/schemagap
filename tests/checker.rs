@@ -1,5 +1,7 @@
-//! Tests that need Docker. Run them with: cargo test --test docker -- --ignored
+//! Tests that need Docker. Run them with: cargo test --test checker -- --ignored
 use std::process::Command;
+use schemagap::capture::log::Entry;
+use schemagap::check::blame::{Step, blame};
 use schemagap::check::{Level, check};
 use schemagap::container::{ADMIN, APP, Postgres};
 use schemagap::capture::shapes::{Collector, Sample, Shape};
@@ -115,7 +117,7 @@ fn report(pg: &Postgres, base: &str, migration: &str, shapes: &[Shape]) -> schem
 
 #[test]
 #[ignore = "needs Docker"]
-fn lessons_from_phase_0() {
+fn lessons_from_a_real_project() {
     let pg = Postgres::start(IMAGE).unwrap();
     let one = [shape("1", "select 1", &[])];
 
@@ -161,4 +163,49 @@ fn lessons_from_phase_0() {
     // Nothing the checker runs may stay in the database.
     let mut b = pg.connect(ADMIN, "b").unwrap();
     assert_eq!(b.query_one("select count(*) from tenant_b.t", &[]).unwrap().get::<_, i64>(0), 0);
+}
+
+/// A migration: its name and its statements.
+type Noted<'a> = (&'a str, &'a [&'a str]);
+
+/// Runs `ran` as the new migrations, and asks which of `noted` caused the first finding.
+/// They differ only where a test needs a repeat that goes wrong.
+fn cause(pg: &Postgres, ran: &str, noted: &[Noted], shapes: &[Shape]) -> (String, Option<String>, Option<String>) {
+    let r = report(pg, BASE, ran, shapes);
+    let mut admin = pg.connect(ADMIN, "postgres").unwrap();
+    admin.batch_execute("drop database if exists c with (force)").unwrap();
+    wait_until_free(&mut admin, "a");
+    admin.batch_execute("create database c template a").unwrap();
+    let entry = |sql: &&str| Entry { database: "c".into(), user: ADMIN.into(), session: "s".into(), sql: sql.to_string(), params: vec![] };
+    let steps: Vec<Step> = noted.iter().map(|(name, list)| Step { name: name.to_string(), statements: list.iter().map(entry).collect() }).collect();
+    let probes: Vec<_> = r.findings.iter().map(|f| f.probe.clone()).collect();
+    let got = blame(&steps, &probes, &r.new_schema, &mut pg.connect(ADMIN, "c").unwrap(), &mut pg.connect(ADMIN, "c").unwrap()).unwrap();
+    (r.findings[0].message.clone(), got.causes[0].clone(), got.problem)
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn the_migration_that_fits_the_message_is_named() {
+    let pg = Postgres::start(IMAGE).unwrap();
+    let q = [shape("q", "select nick from users where age=$1", &[Some("30")])];
+
+    // The first migration breaks the statement, the second breaks it in another way. The message is about the second.
+    let (message, migration, problem) = cause(&pg, "alter table users drop age; alter table users drop nick; alter table orders drop note", &[("1_age", &["alter table users drop age"]), ("2_nick", &["alter table users drop nick"]), ("3_note", &["alter table orders drop note"])], &q);
+    assert!(message.contains("nick"), "{message}");
+    assert_eq!((migration.as_deref(), problem), (Some("2_nick"), None));
+
+    // A migration may try something that fails, and go on. That is no reason to give up.
+    let tries: &[&str] = &["begin", "savepoint s", "select * from nowhere", "rollback to savepoint s", "alter table users drop nick", "commit"];
+    let (_, migration, problem) = cause(&pg, "alter table users drop nick", &[("1_tries", tries)], &q);
+    assert_eq!((migration.as_deref(), problem), (Some("1_tries"), None));
+
+    // Data that cannot be repeated does not matter while the schema ends up the same.
+    let data: &[&str] = &["begin", "insert into orders(user_id) values (77)", "alter table users drop nick", "commit"];
+    assert_eq!(cause(&pg, "alter table users drop nick", &[("1_data", data)], &q).1.as_deref(), Some("1_data"));
+
+    // If the repeat ends with another schema, say nothing rather than something wrong, and say why.
+    let (_, migration, problem) = cause(&pg, "alter table users drop nick; alter table orders drop note", &[("1_nick", &["alter table users drop nick"]), ("2_other", &["alter table nowhere drop note"])], &q);
+    assert_eq!(migration, None);
+    let problem = problem.unwrap();
+    assert!(problem.contains("2_other") && problem.contains("nowhere"), "{problem}");
 }

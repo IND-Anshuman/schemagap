@@ -146,9 +146,12 @@ fn find_causes(pg: &Postgres, admin: &mut Client, log_start: u64, report: &mut c
     })?;
     admin.batch_execute(&format!("create database {REPLAY} template {OLD}"))?;
     let probes: Vec<check::Probe> = report.findings.iter().map(|f| f.probe.clone()).collect();
-    let causes = blame::blame(&blame::steps(entries), &probes, &mut pg.connect(APP, REPLAY)?, &mut pg.connect(ADMIN, REPLAY)?)?;
-    for (finding, cause) in report.findings.iter_mut().zip(causes) {
+    let found = blame::blame(&blame::steps(entries), &probes, &report.new_schema, &mut pg.connect(APP, REPLAY)?, &mut pg.connect(ADMIN, REPLAY)?)?;
+    for (finding, cause) in report.findings.iter_mut().zip(found.causes) {
         finding.migration = cause;
+    }
+    if let Some(problem) = found.problem {
+        eprintln!("Note: cannot name the migrations: {problem}");
     }
     Ok(())
 }

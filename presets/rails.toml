@@ -15,6 +15,16 @@ setup = "{cd}bundle install --quiet"
 [commands]
 migrate = '{cd}bundle exec rails runner "{files}/schemagap_migrate.rb"'
 
+# Some projects have both kinds of tests.
+[[test]]
+file = "{app}/spec/spec_helper.rb"
+also = "{app}/test/test_helper.rb"
+command = "{cd}bundle exec rails test && bundle exec rspec"
+
+[[test]]
+file = "{app}/spec/spec_helper.rb"
+command = "{cd}bundle exec rspec"
+
 [[test]]
 file = "{app}/spec/rails_helper.rb"
 command = "{cd}bundle exec rspec"

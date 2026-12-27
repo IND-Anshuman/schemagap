@@ -41,6 +41,22 @@ python = "python"
 # The settings module that the project uses for its tests, or else always.
 [[find.settings]]
 file = "pytest.ini"
+pattern = '''--ds[= ]([\w.]+)'''
+
+[[find.settings]]
+file = "pyproject.toml"
+pattern = '''--ds[= ]([\w.]+)'''
+
+[[find.settings]]
+file = "setup.cfg"
+pattern = '''--ds[= ]([\w.]+)'''
+
+[[find.settings]]
+file = "tox.ini"
+pattern = '''--ds[= ]([\w.]+)'''
+
+[[find.settings]]
+file = "pytest.ini"
 pattern = '''DJANGO_SETTINGS_MODULE\s*=\s*([\w.]+)'''
 
 [[find.settings]]
@@ -61,6 +77,27 @@ pattern = '''DJANGO_SETTINGS_MODULE["']\s*(?:,|\]\s*=)\s*["']([\w.]+)'''
 
 [commands]
 migrate = "{cd}{python} manage.py migrate --noinput"
+
+# `--ds` in the options of pytest beats the variable below, so it must be given again.
+[[test]]
+file = "pytest.ini"
+contains = "--ds"
+command = "{python} -m pytest --ds=schemagap_settings"
+
+[[test]]
+file = "pyproject.toml"
+contains = "--ds"
+command = "{python} -m pytest --ds=schemagap_settings"
+
+[[test]]
+file = "setup.cfg"
+contains = "--ds"
+command = "{python} -m pytest --ds=schemagap_settings"
+
+[[test]]
+file = "tox.ini"
+contains = "--ds"
+command = "{python} -m pytest --ds=schemagap_settings"
 
 [[test]]
 file = "pytest.ini"
