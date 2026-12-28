@@ -1,0 +1,42 @@
+# Started by hand: Actions > publish > Run workflow. Sends the files of a published release to npm and PyPI.
+# npm only stages them: nothing can be installed until a person approves it on npmjs.com.
+name: publish
+on:
+  workflow_dispatch:
+    inputs:
+      version: { description: "Version of a published release, such as 0.1.0", required: true }
+      npm: { description: "Stage on npm", type: boolean, default: true }
+      pypi: { description: "Publish on PyPI", type: boolean, default: true }
+permissions: { contents: read }
+defaults: { run: { shell: "bash -euo pipefail {0}" } }
+env: { GH_TOKEN: "${{ github.token }}", VERSION: "${{ inputs.version }}" }
+jobs:
+  npm:
+    if: inputs.npm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v7
+        with: { node-version: "24", registry-url: "https://registry.npmjs.org" }
+      - run: npm install --global npm@11.19.1
+      - run: gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir files && cd files && sha256sum --check --strict SHA256SUMS
+      - name: Stage the packages
+        env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" }
+        run: |
+          [ -n "$NODE_AUTH_TOKEN" ] || { echo "::error::The secret NPM_TOKEN is missing"; exit 1; }
+          failed=0
+          for f in files/npm-schemagap-*-*-"$VERSION".tgz "files/npm-schemagap-$VERSION.tgz"; do
+            npm stage publish "./$f" --access public || failed=1
+          done
+          exit $failed
+  pypi:
+    if: inputs.pypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions: { contents: read, id-token: write }
+    steps:
+      - run: |
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir files && cd files && sha256sum --check --strict SHA256SUMS
+          mkdir ../dist && mv *.whl ../dist/ && ls ../dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
