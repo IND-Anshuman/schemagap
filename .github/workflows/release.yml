@@ -1,5 +1,5 @@
 # Builds everything for a release from a tag such as v0.2.0, tries it, and prepares a DRAFT release.
-# Nothing is public until a person publishes the draft and the packages: see guide/releasing.md
+# Nothing is public until a person publishes the draft and the packages.
 name: release
 on: { push: { tags: ["v*"] } }
 permissions: { contents: read }
